@@ -7,14 +7,29 @@
 # here or could not be removed.
 set -eu
 
+#
+# --pr-head <sha> supplies the merged PR's head when the caller already has it (`git merged
+# --heads`), saving the per-branch GitHub lookup.
 force=no
-if [ "${1:-}" = "--force" ]; then
-  force=yes
-  shift
-fi
+given_pr_head=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --force)
+      force=yes
+      shift
+      ;;
+    --pr-head)
+      given_pr_head=${2:-}
+      shift 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if [ $# -ne 1 ]; then
-  echo "usage: git delete-branch [--force] <branch>" >&2
+  echo "usage: git delete-branch [--force] [--pr-head <sha>] <branch>" >&2
   exit 1
 fi
 
@@ -37,10 +52,19 @@ anchors() {
   } | sort -u
 }
 
-# A squash-merged branch survives only as the head SHA GitHub recorded at merge time.
+# A squash-merged branch survives only as the head SHA GitHub recorded at merge time. A
+# `pr-<N>` branch is a PR checked out for review, so its name is not the PR's head ref.
 merged_pr_head() {
-  head=$(gh pr list --state merged --head "$branch" --limit 1 \
-    --json headRefOid --jq '.[0].headRefOid' 2>/dev/null || true)
+  if [ -n "$given_pr_head" ]; then
+    head=$given_pr_head
+  elif number=$(printf '%s\n' "$branch" | sed -n 's/^pr-\{0,1\}\([0-9][0-9]*\)$/\1/p') &&
+    [ -n "$number" ]; then
+    head=$(gh pr view "$number" --json state,headRefOid \
+      --jq 'select(.state == "MERGED") | .headRefOid' 2>/dev/null || true)
+  else
+    head=$(gh pr list --state merged --head "$branch" --limit 1 \
+      --json headRefOid --jq '.[0].headRefOid' 2>/dev/null || true)
+  fi
 
   if [ -n "$head" ] && git cat-file -e "$head^{commit}" 2>/dev/null; then
     echo "$head"

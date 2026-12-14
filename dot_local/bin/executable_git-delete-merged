@@ -15,14 +15,19 @@ worktree_of() {
   '
 }
 
-merged=$(git merged)
+merged=$(git merged --heads)
 dirty=
+tab=$(printf '\t')
 
-while IFS= read -r branch; do
+while IFS="$tab" read -r branch pr_head; do
   [ -n "$branch" ] || continue
 
   rc=0
-  git delete-branch "$branch" || rc=$?
+  if [ -n "$pr_head" ]; then
+    git delete-branch --pr-head "$pr_head" "$branch" || rc=$?
+  else
+    git delete-branch "$branch" || rc=$?
+  fi
 
   if [ "$rc" -eq 3 ]; then
     dirty="$dirty$branch

@@ -1,31 +1,92 @@
 #!/usr/bin/env sh
 # `git branch --merged` only lists ancestors of HEAD, so squash- and rebase-merged
 # branches never show up. Ask GitHub which PRs actually merged as well.
+#
+# GitHub is asked about each local branch by name rather than for a list of recent merged
+# PRs, which a busy repo outgrows; one GraphQL query covers a whole chunk of branches. A
+# branch named `pr-<N>` (a PR checked out for review) is looked up by number.
+#
+# --heads prints `<branch><TAB><sha>`, the sha being the merged PR's head as GitHub recorded
+# it (empty for a branch merged by ancestry), for `git delete-branch --pr-head`.
 set -eu
+
+heads=no
+if [ "${1:-}" = "--heads" ]; then
+  heads=yes
+fi
+
+# A query's cost grows with its aliases; 100 stays well inside GitHub's per-query limits.
+chunk_size=100
 
 current=$(git rev-parse --abbrev-ref HEAD)
 
-merged_locally() {
-  # --format has to precede --merged, which would otherwise eat it as its commit argument.
-  git branch --format='%(refname:short)' --merged
-}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-merged_on_github() {
-  gh pr list --state merged --limit 200 --json headRefName --jq '.[].headRefName' 2>/dev/null || true
-}
-
-{
-  merged_locally
-  merged_on_github
-  echo '--'
-  git branch --format='%(refname:short)'
-} | awk -v current="$current" '
-    /^--$/ { past_separator = 1; next }
-
-    !past_separator { merged[$0]; next }
-
+git branch --format='%(refname:short)' | awk -v current="$current" '
     $0 == current                              { next }
     $0 ~ /^(main|master|develop|development)$/ { next }
+    { print }
+  ' >"$tmp/candidates"
 
-    $0 in merged
+# --format has to precede --merged, which would otherwise eat it as its commit argument.
+git branch --format='%(refname:short)' --merged >"$tmp/merged_locally"
+
+grep -vxF -f "$tmp/merged_locally" "$tmp/candidates" >"$tmp/ask" || true
+
+# Reads branches from stdin and prints `<line number><TAB><sha>` for each one whose PR merged.
+ask_github() {
+  aliases=$(awk '
+    /^pr-?[0-9]+$/ {
+      number = $0
+      sub(/^pr-?/, "", number)
+      printf "b%d: pullRequest(number: %d) { state headRefOid }\n", NR, number
+      next
+    }
+    {
+      name = $0
+      gsub(/\\/, "\\\\", name)
+      gsub(/"/, "\\\"", name)
+      printf "b%d: pullRequests(headRefName: \"%s\", states: MERGED, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { state headRefOid } }\n", NR, name
+    }
+  ')
+
+  # A `pr-<N>` that is no PR fails only its own alias: gh exits non-zero but still prints the
+  # data for the rest.
+  response=$(gh api graphql -F owner='{owner}' -F repo='{repo}' \
+    -f query="query(\$owner: String!, \$repo: String!) { repository(owner: \$owner, name: \$repo) { $aliases } }" \
+    2>/dev/null) || true
+
+  if ! printf '%s' "$response" | jq -e '.data.repository' >/dev/null 2>&1; then
+    echo "git merged: GitHub could not be asked; listing branches merged by ancestry only" >&2
+    return 0
+  fi
+
+  printf '%s' "$response" | jq -r '
+    .data.repository
+    | to_entries[]
+    | (.value | if . == null then null elif has("nodes") then .nodes[0] else . end) as $pr
+    | select($pr != null and $pr.state == "MERGED")
+    | "\(.key[1:])\t\($pr.headRefOid)"
   '
+}
+
+: >"$tmp/merged_on_github"
+total=$(wc -l <"$tmp/ask")
+start=1
+while [ "$start" -le "$total" ]; do
+  end=$((start + chunk_size - 1))
+  sed -n "${start},${end}p" "$tmp/ask" >"$tmp/chunk"
+  ask_github <"$tmp/chunk" | awk -F '\t' -v offset=$((start - 1)) '{ print ($1 + offset) "\t" $2 }' \
+    >>"$tmp/merged_on_github"
+  start=$((end + 1))
+done
+
+awk -F '\t' -v heads="$heads" '
+    FILENAME == ARGV[1] { local[$0]; next }
+    FILENAME == ARGV[2] { pr_head_at[$1] = $2; next }
+    FILENAME == ARGV[3] { if (FNR in pr_head_at) pr_head[$0] = pr_head_at[FNR]; next }
+
+    $0 in local   { print (heads == "yes" ? $0 "\t" : $0); next }
+    $0 in pr_head { print (heads == "yes" ? $0 "\t" pr_head[$0] : $0) }
+  ' "$tmp/merged_locally" "$tmp/merged_on_github" "$tmp/ask" "$tmp/candidates"
