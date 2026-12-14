@@ -19,7 +19,7 @@ if [ "$(uname -s)" != "Linux" ]; then
   exit 0
 fi
 
-if dpkg-query -W -f='${Status}' code 2>/dev/null | grep -q "^install ok installed$"; then
+if grep -q "^install ok installed$" <<<"$(dpkg-query -W -f='${Status}' code 2>/dev/null)"; then
   echo "code $(dpkg-query -W -f='${Version}' code) is already installed"
   exit 0
 fi
