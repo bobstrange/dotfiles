@@ -18,7 +18,7 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 installed() {
-  dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "^install ok installed$"
+  grep -q "^install ok installed$" <<<"$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)"
 }
 
 # slirp4netns is the rootless network backend on podman 4 (24.04); podman 5

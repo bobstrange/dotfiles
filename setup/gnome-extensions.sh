@@ -16,14 +16,14 @@ extensions=(
 )
 
 for ext in "${extensions[@]}"; do
-  if gnome-extensions list 2>/dev/null | grep -q "$ext"; then
+  if grep -q "$ext" <<<"$(gnome-extensions list 2>/dev/null)"; then
     echo "$ext: already installed"
   else
     echo "$ext: installing..."
     gext install "$ext"
   fi
 
-  if ! gnome-extensions list --enabled 2>/dev/null | grep -q "$ext"; then
+  if ! grep -q "$ext" <<<"$(gnome-extensions list --enabled 2>/dev/null)"; then
     echo "$ext: enabling..."
     gext enable "$ext"
     NEEDS_RELOGIN=true
